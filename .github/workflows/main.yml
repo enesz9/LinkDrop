@@ -26,8 +26,5 @@ jobs:
       - name: Upload build files
         uses: actions/upload-artifact@v4
         with:
-          name: LinkDrop-Windows
-          path: |
-            dist/
-            release/
-            out/
+          name: LinkDrop-Final-Portable
+          path: dist/*.exe
