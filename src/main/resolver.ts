@@ -5,15 +5,29 @@ import dns from 'node:dns/promises';
 import net from 'node:net';
 
 const NORMAL_SHORTENERS = new Set([
-  'bit.ly', 't.co', 'tinyurl.com', 'is.gd', 'v.gd',
-  'cl.gy', 'goo.gl', 'rebrand.ly', 'tiny.cc', 't.ly',
-  'shorter.me', 'ow.ly', 'buff.ly', 'rb.gy'
+  'bit.ly',
+  't.co',
+  'tinyurl.com',
+  'is.gd',
+  'v.gd',
+  'cl.gy',
+  'goo.gl',
+  'rebrand.ly',
+  'tiny.cc',
+  't.ly',
+  'shorter.me'
 ]);
 
 const AD_LINK_HOSTS = new Set([
-  'linkvertise.com', 'loot-link.com', 'lootdest.org',
-  'work.ink', 'workink.net', 'link-to.net',
-  'link-hub.net', 'ouo.io', 'ouo.press'
+  'linkvertise.com',
+  'loot-link.com',
+  'lootdest.org',
+  'work.ink',
+  'workink.net',
+  'link-to.net',
+  'link-hub.net',
+  'ouo.io',
+  'ouo.press'
 ]);
 
 type Result = {
@@ -46,16 +60,9 @@ function isPublicAddress(address: string): boolean {
   if (family === 6) {
     const a = address.toLowerCase();
 
-    return !(
-      a === '::' ||
-      a === '::1' ||
-      a.startsWith('fc') ||
-      a.startsWith('fd') ||
-      a.startsWith('fe8') ||
-      a.startsWith('fe9') ||
-      a.startsWith('fea') ||
-      a.startsWith('feb') ||
-      a.startsWith('::ffff:')
+    return (
+      a.startsWith('2') ||
+      a.startsWith('3')
     );
   }
 
@@ -66,49 +73,79 @@ async function requestOnce(
   url: URL,
   method: 'HEAD' | 'GET'
 ): Promise<{ status: number; location?: string }> {
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-    throw new Error('Desteklenmeyen bağlantı protokolü.');
-  }
-
   const records = await dns.lookup(url.hostname, {
     all: true,
     verbatim: true
   });
 
-  if (!records.length || records.some(r => !isPublicAddress(r.address))) {
-    throw new Error('Güvenlik kontrolü nedeniyle bu adrese istek gönderilemedi.');
+  if (
+    !records.length ||
+    records.some(record => !isPublicAddress(record.address))
+  ) {
+    throw new Error('Güvenlik nedeniyle bu adrese istek gönderilemiyor.');
   }
 
   const transport = url.protocol === 'https:' ? https : http;
 
   return new Promise((resolve, reject) => {
+    let settled = false;
+
+    const finish = (
+      error?: Error,
+      result?: { status: number; location?: string }
+    ) => {
+      if (settled) return;
+      settled = true;
+
+      if (error) reject(error);
+      else if (result) resolve(result);
+    };
+
     const req = transport.request(
       url,
       {
         method,
         timeout: 9000,
         headers: {
-          'User-Agent': 'LinkDrop/0.2',
+          'User-Agent': 'LinkDrop/0.1',
           'Accept': '*/*',
-          ...(method === 'GET' ? { Range: 'bytes=0-0' } : {})
+          ...(method === 'GET' ? { 'Range': 'bytes=0-0' } : {})
         },
-        lookup: (
+        lookup: ((
           _hostname: string,
-          _options: unknown,
-          callback: (
-            err: NodeJS.ErrnoException | null,
-            address: string,
-            family: number
-          ) => void
-        ) => callback(null, records[0].address, records[0].family)
+          options: any,
+          callback: (...args: any[]) => void
+        ) => {
+          if (options?.all) {
+            callback(
+              null,
+              records.map(record => ({
+                address: record.address,
+                family: record.family
+              }))
+            );
+          } else {
+            callback(
+              null,
+              records[0].address,
+              records[0].family
+            );
+          }
+        }) as any
       },
-      res => {
-        resolve({
-          status: res.statusCode || 0,
-          location: res.headers.location
-        });
+      response => {
+        const result = {
+          status: response.statusCode || 0,
+          location: response.headers.location
+        };
 
-        res.destroy();
+        finish(undefined, result);
+
+        if (method === 'GET') {
+          response.destroy();
+        } else {
+          response.resume();
+        }
       }
     );
 
@@ -116,7 +153,10 @@ async function requestOnce(
       req.destroy(new Error('Bağlantı zaman aşımına uğradı.'));
     });
 
-    req.on('error', reject);
+    req.on('error', error => {
+      finish(error);
+    });
+
     req.end();
   });
 }
@@ -157,7 +197,7 @@ export async function resolveLink(raw: string): Promise<Result> {
       ok: false,
       source: raw,
       kind: 'ad-link',
-      message: 'Bu reklam / görev kilidi için yetkili bir entegrasyon henüz mevcut değil.'
+      message: 'Bu reklam / görev bağlantısı için henüz izinli bir entegrasyon yok.'
     };
   }
 
@@ -168,74 +208,58 @@ export async function resolveLink(raw: string): Promise<Result> {
       destination: current.toString(),
       hops: 0,
       kind: 'direct',
-      message: 'Desteklenen bir kısa bağlantı servisi değil.'
+      message: 'Bu bağlantı tanınan kısa bağlantı servislerinden biri değil.'
     };
   }
 
-  for (let hops = 0; hops < 8; hops++) {
-    let response;
-
-    try {
-      response = await requestOnce(current, 'HEAD');
+  try {
+    for (let hops = 0; hops < 8; hops++) {
+      let response = await requestOnce(current, 'HEAD');
 
       if (response.status === 405 || response.status === 501) {
         response = await requestOnce(current, 'GET');
       }
-    } catch (error) {
-      return {
-        ok: false,
-        source: raw,
-        hops,
-        kind: 'shortlink',
-        message: error instanceof Error
-          ? error.message
-          : 'Bağlantı çözümlenirken hata oluştu.'
-      };
-    }
-
-    if ([301, 302, 303, 307, 308].includes(response.status) && response.location) {
-      const next = new URL(response.location, current);
 
       if (
-        !['http:', 'https:'].includes(next.protocol) ||
-        next.username ||
-        next.password
+        [301, 302, 303, 307, 308].includes(response.status) &&
+        response.location
       ) {
-        return {
-          ok: false,
-          source: raw,
-          hops,
-          message: 'Güvenli olmayan yönlendirme engellendi.'
-        };
+        const next = new URL(response.location, current);
+
+        if (
+          !['http:', 'https:'].includes(next.protocol) ||
+          next.username ||
+          next.password
+        ) {
+          throw new Error('Güvenli olmayan yönlendirme engellendi.');
+        }
+
+        current = next;
+        continue;
       }
 
-      current = next;
-      continue;
-    }
-
-    if (response.status >= 400) {
       return {
-        ok: false,
+        ok: true,
         source: raw,
+        destination: current.toString(),
         hops,
         kind: 'shortlink',
-        message: `Servis HTTP ${response.status} hatası döndürdü.`
+        message: 'Bağlantı çözümlendi.'
       };
     }
 
     return {
-      ok: true,
+      ok: false,
       source: raw,
-      destination: current.toString(),
-      hops,
-      kind: 'shortlink',
-      message: 'Bağlantı çözümlendi.'
+      message: 'Yönlendirme sınırına ulaşıldı.'
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      source: raw,
+      message: error instanceof Error
+        ? error.message
+        : 'Bilinmeyen bir bağlantı hatası oluştu.'
     };
   }
-
-  return {
-    ok: false,
-    source: raw,
-    message: 'Yönlendirme sınırına ulaşıldı.'
-  };
 }
