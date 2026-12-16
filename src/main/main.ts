@@ -48,15 +48,6 @@ async function getApiKey() {
   return safeStorage.decryptString(encrypted);
 }
 
-async function hasApiKey() {
-  try {
-    await fs.access(keyFile());
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 function isLinkvertise(host: string) {
   return LINKVERTISE_DOMAINS.some(
     domain => host === domain || host.endsWith('.' + domain)
@@ -78,17 +69,16 @@ async function resolveWithProvider(raw: string) {
 
   const host = url.hostname.toLowerCase().replace(/^www\./, '');
 
-  if (!isLinkvertise(host)) {
-    return resolveLink(raw);
-  }
-
   if (!['http:', 'https:'].includes(url.protocol)) {
     return {
       ok: false,
       source: raw,
-      kind: 'ad-link' as const,
       message: 'Yalnızca HTTP ve HTTPS bağlantıları destekleniyor.'
     };
+  }
+
+  if (!isLinkvertise(host)) {
+    return resolveLink(raw);
   }
 
   try {
@@ -102,9 +92,7 @@ async function resolveWithProvider(raw: string) {
           'x-api-key': apiKey,
           'Content-Type': 'application/json'
         },
-        body: JSON.stringify({
-          url: url.toString()
-        }),
+        body: JSON.stringify({ url: url.toString() }),
         signal: AbortSignal.timeout(20000)
       }
     );
@@ -117,7 +105,8 @@ async function resolveWithProvider(raw: string) {
     };
 
     if (!response.ok || !data.success || !data.direct) {
-      let message = data.message || data.error || 'API bağlantısı başarısız.';
+      let message =
+        data.message || data.error || 'API bağlantısı başarısız.';
 
       if (response.status === 401 || response.status === 403) {
         message = 'API anahtarı geçersiz veya yetkisiz.';
@@ -214,9 +203,14 @@ app.whenReady().then(() => {
     saveApiKey(key)
   );
 
-  ipcMain.handle('linkdrop:has-api-key', async () =>
-    hasApiKey()
-  );
+  ipcMain.handle('linkdrop:has-api-key', async () => {
+    try {
+      await fs.access(keyFile());
+      return true;
+    } catch {
+      return false;
+    }
+  });
 
   createWindow();
 
